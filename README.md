@@ -40,11 +40,11 @@ Mihomo 分流配置,提供 JavaScript 覆写脚本与独立 YAML 模板两种形
 脚本地址(二选一):
 
 ```text
-https://raw.githubusercontent.com/xinw597/Proxy-override/main/proxy-override.js
+https://raw.githubusercontent.com/Lithium597/Proxy-override/main/proxy-override.js
 ```
 
 ```text
-https://fastly.jsdelivr.net/gh/xinw597/Proxy-override@main/proxy-override.js
+https://fastly.jsdelivr.net/gh/Lithiun597/Proxy-override@main/proxy-override.js
 ```
 
 > [!TIP]
