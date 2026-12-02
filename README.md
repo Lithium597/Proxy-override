@@ -184,4 +184,4 @@ Web 面板(如 [metacubexd](https://metacubex.github.io/metacubexd/))连接 `127
 
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/svg?repos=xinw597/Proxy-override&type=Date)](https://star-history.com/#xinw597/Proxy-override&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=xLithium597/Proxy-override&type=Date)](https://star-history.com/#xinw597/Proxy-override&Date)
