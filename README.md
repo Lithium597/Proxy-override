@@ -1,13 +1,13 @@
 # ProxyOverride
 
-[![GitHub Repo stars](https://img.shields.io/github/stars/Elissend/Proxy-override?style=flat)](https://github.com/xinw597/Proxy-override/stargazers)
-![GitHub commit activity](https://img.shields.io/github/commit-activity/t/xinw597/Proxy-override?style=flat)
-[![jsDelivr hits](https://data.jsdelivr.com/v1/package/gh/xinw597/Proxy-override/badge?style=rounded)](https://www.jsdelivr.com/package/gh/xinw597/Proxy-override)
-[![CI](https://img.shields.io/github/actions/workflow/status/xinw597/Proxy-override/ci.yml?branch=main&label=CI&style=flat)](https://github.com/xinw597/Proxy-override/actions/workflows/ci.yml)
+[![GitHub Repo stars](https://img.shields.io/github/stars/Lithium597/Proxy-override?style=flat)](https://github.com/Lithium597/Proxy-override/stargazers)
+![GitHub commit activity](https://img.shields.io/github/commit-activity/t/Lithium597/Proxy-override?style=flat)
+[![jsDelivr hits](https://data.jsdelivr.com/v1/package/gh/Lithium597/Proxy-override/badge?style=rounded)](https://www.jsdelivr.com/package/gh/Lithium597/Proxy-override)
+[![CI](https://img.shields.io/github/actions/workflow/status/Lithium597/Proxy-override/ci.yml?branch=main&label=CI&style=flat)](https://github.com/Lithium597/Proxy-override/actions/workflows/ci.yml)
 
 Mihomo 分流配置,提供 JavaScript 覆写脚本与独立 YAML 模板两种形态。导入后自动生成策略组、分流规则、远程规则集与加密 DNS,开箱即用。
 
-**当前版本 v4.2** · 16 个策略组 · 47 个远程规则集 · 173 条规则(每条冗余删减均经上游列表逐条验证)
+**当前版本 v4.3** · 16 个策略组(+可选 Tailscale 组) · 47 个远程规则集 · 175 条默认规则(每条冗余删减均经上游列表逐条验证)
 
 > [!IMPORTANT]
 > 仓库内自带的「个人自定义区」默认值为作者自用(直连域名、直连端口),使用前请按需替换或清空,见[个人自定义](#个人自定义)。
@@ -18,11 +18,12 @@ Mihomo 分流配置,提供 JavaScript 覆写脚本与独立 YAML 模板两种形
 - **BT/P2P 保护**:按进程名(qBittorrent、迅雷等)与公共 tracker 域名强制直连,规避机场封号风险
 - **mrs 正则补偿**:mrs 格式不支持正则条目,dat 时代的关键正则(无点主机名直连、ChatGPT 异步通道、Netflix/Epic CDN 分组等)已用 DOMAIN-REGEX 逐条还原
 - **HTTPDNS 拦截**:阻止国内 App 绕过域名分流,DNS 行为可控
-- **QUIC 精细阻断**:非国内站点的 UDP 443 默认拒绝(强制回落 TCP 走代理,速度更稳),微软/苹果/YouTube/Google 豁免
+- **QUIC 精细阻断**:非国内站点的 UDP 443 默认拒绝(强制回落 TCP 走代理,速度更稳),微软/苹果/YouTube/Google 豁免,且 AI 规则集排在 Google 豁免之前,避免 Gemini/AI Studio 经 HTTP/3 误入 Google 组触发地区风控
+- **Tailscale 手机端共存**:内置 Mihomo 原生 `type: tailscale` 出站 + `ts://` MagicDNS 开关,手机端无需双开官方 Tailscale App,开箱避开 `private-ip` 截胡与 `sniffer` 纯 IP 覆写
 - **防误伤前置放行**:微信小程序、国内推送/APM/归因 SDK、公共 CDN 不受广告规则波及
-- **全加密 DNS**:国内外分流解析,`respect-rules` 防泄露,fake-ip 豁免清单完善
+- **全加密 DNS**:国内外分流解析,`respect-rules` 防泄露,直连 DNS 双冗余,fake-ip 豁免清单完善
 - **内存友好**:全 mrs 规则集,无 geosite.dat/geoip.dat 依赖(实测桌面端内核 99MB → 75MB,−24%),安卓后台更稳
-- **安全加固**:uTLS 指纹伪装(JS 版自动为节点注入 client-fingerprint)、API 密钥鉴权
+- **安全加固**:uTLS 指纹伪装(JS 版自动为 TLS 系节点注入 client-fingerprint,跳过明文 VMess)、API 密钥鉴权
 
 ## 文件说明
 
@@ -44,7 +45,7 @@ https://raw.githubusercontent.com/Lithium597/Proxy-override/main/proxy-override.
 ```
 
 ```text
-https://fastly.jsdelivr.net/gh/Lithiun597/Proxy-override@main/proxy-override.js
+https://fastly.jsdelivr.net/gh/Lithium597/Proxy-override@main/proxy-override.js
 ```
 
 > [!TIP]
@@ -73,6 +74,7 @@ https://fastly.jsdelivr.net/gh/Lithiun597/Proxy-override@main/proxy-override.js
 |------|--------|----------|
 | 基础 | 节点选择 / 自动选择 / 故障转移 | — |
 | 走代理 | AI · YouTube · Telegram · 海外社交 · 流媒体 · Google · 开发工具 · 海外游戏 | 节点选择 |
+| 可选内网 | Tailscale(开启 `TAILSCALE.enable` 后自动创建) | `tailscale-node` |
 | 默认直连 | 苹果 · 微软 · 国内直连 | DIRECT |
 | 拦截 | 广告拦截 | REJECT |
 | 兜底 | 漏网之鱼 | 节点选择 |
@@ -85,7 +87,7 @@ https://fastly.jsdelivr.net/gh/Lithiun597/Proxy-override@main/proxy-override.js
 
 ```
 BT/P2P 直连 → 个人自定义直连 → 误伤放行 → HTTPDNS 拦截
-→ 局域网直连 → 国内 IP 直连 → 广告拦截 → QUIC 阻断
+→ (可选)Tailscale 内网 → 局域网直连 → 国内 IP 直连 → 广告拦截 → QUIC 阻断
 → 业务分流(AI/流媒体/…) → 国内外兜底 → 漏网之鱼
 ```
 
@@ -93,7 +95,8 @@ BT/P2P 直连 → 个人自定义直连 → 误伤放行 → HTTPDNS 拦截
 
 - **局域网和国内 IP 排在 QUIC 阻断之前**——否则无域名的纯 IP UDP 443 流量(NAS、国内直连服务)会被误杀
 - **Telegram 有专门的 IP 段规则集(telegram-ip)**——TG 客户端大量使用纯 IP 直连且无 SNI,仅靠域名规则会全部漏掉
-- **AI 使用 `category-ai-!cn` 规则集**——覆盖 OpenAI/Claude/Gemini/Copilot/Perplexity 等,且保证 Gemini/AIStudio 归入 AI 组(对节点地区敏感);国内 AI(DeepSeek、Kimi、豆包等)无需任何单独规则,cn 规则集兜底直连
+- **Tailscale 排在 `private-ip` 与 QUIC 阻断之前**——`geoip/private` 包含 RFC 6598 `100.64.0.0/10`,若置后会被 `private-ip` 截胡直连;同时 `sniffer.skip-dst-address` 跳过 Tailscale 网段,避免纯 IP 访问自建服务时被 Host/SNI 覆写目标地址
+- **AI 排在 Google 豁免之前(含 QUIC)**——`category-ai-!cn` 覆盖 OpenAI/Claude/Gemini/Copilot/Perplexity 等,无论 TCP 还是 UDP 443(HTTP/3),Gemini/AI Studio 都不会误入 `Google` 组导致地区风控;国内 AI(DeepSeek、Kimi、豆包等)无需单独规则,cn 规则集兜底直连
 - **`volces.com` 整域直连**——火山引擎是字节国内云(豆包/方舟 API),字节海外业务走 BytePlus 系域名,互不影响
 - **HTTPDNS 拦截位于误伤放行之后**——个别 App 因此异常时,在个人自定义区加一条直连即可豁免
 
@@ -113,10 +116,35 @@ DNS 采用 fake-ip + 全加密:国内域名走阿里 DNS/DNSPod,其余走 Cloudf
 
 | 文件 | 位置 | 内容 |
 |------|------|------|
-| `proxy-override.js` | 顶部「个人自定义区」 | `CUSTOM_DIRECT_DOMAINS`(直连域名)、`CUSTOM_DIRECT_PORTS`(直连端口) |
+| `proxy-override.js` | 顶部「个人自定义区」 | `CUSTOM_DIRECT_DOMAINS`(直连域名)、`CUSTOM_DIRECT_PORTS`(直连端口)、`TAILSCALE`(原生 Tailscale 开关与参数) |
 | `proxy-override.yaml` | `rules` 中 BT/P2P 直连段之后的「个人自定义直连」段 | 同上,逐条规则形式 |
 
 自定义直连排在广告拦截和业务分流之前,适合放行公司内网、学校系统、小程序、游戏端口等。
+
+## Tailscale 手机端共存(免双开官方 App)
+
+Android / iOS 系统同一时间只允许一个 App 占用 VPN 通道,无法直接同时开启官方 Tailscale App 与 Clash 客户端。本配置支持 **Mihomo 内核原生的 `type: tailscale` 出站(`tsnet`)** 与 **`ts://` MagicDNS**,在 FlClash 等搭载新版 Mihomo 内核的客户端中无需运行官方 Tailscale App 即可访问电脑/NAS 服务。
+
+### 启用步骤(JS 覆写版,推荐)
+
+1. 将 `proxy-override.js` 复制到客户端本地脚本(切勿把含真实 `authKey` 的版本上传公开仓库)
+2. 在 [Tailscale 控制台 → Settings → Keys](https://login.tailscale.com/admin/settings/keys) 生成一个 Auth Key(建议勾选 **Reusable**,按需选择是否勾选 Ephemeral)
+3. 修改脚本顶部 `TAILSCALE` 区块:
+   - `enable: true`
+   - `authKey: 'tskey-auth-xxxx'`(留空也可,首次访问 Tailnet 时内核日志会打印交互登录链接,登录后身份保存在 `stateDir`)
+   - `hostname`: 手机在 Tailscale 后台显示的设备名
+   - `udp: true`(默认已开,访问远程桌面/Moonlight/RustDesk/游戏等 UDP 服务必需)
+   - 若电脑还广播了局域网子网路由,把网段填入 `subnets: ['192.168.50.0/24']`
+   - 若想用短主机名或自定义内网域名访问电脑,填入 `domains: ['my-pc']`
+4. 刷新订阅后,策略组会自动出现 **`Tailscale`** 组(`tailscale-node` / `DIRECT`),且 `tailscale-node` 不会混入「自动选择」或机场节点组
+
+### 使用提示
+
+- **推荐使用 `100.x.y.z` 或完整 MagicDNS 域名(`<设备名>.<tailnet>.ts.net`)** 访问电脑上的软件/WebUI
+- **首次连接懒加载**:Mihomo 的 `type: tailscale` 出站在命中第一条连接时才初始化 `tsnet`,首次请求超时 1~2 次属正常现象,稍等重试即可
+- **国内直连控制面/DERP 较慢时**:可将 `TAILSCALE.dialerProxy` 设为 `'节点选择'`,通过代理链式引导 Tailscale(会放弃部分 P2P 直连,但连通性更稳)
+- **YAML 独立模板用户**:按 `proxy-override.yaml` 中 `proxies` 段上方的 4 步注释取消对应注释即可
+- **桌面端双开 / Android Root(`magisk-tailscaled`)用户**:保持 `TAILSCALE.enable = false` 即可(尤其是 Windows 电脑作为被访问主机时必须继续运行官方 Tailscale)。默认配置已将 `+.ts.net`、`+.tailscale.com`、`+.tailscale.io` 加入 `fake-ip-filter`,并将 `+.ts.net` 交给 `system` DNS 解析且直连,`100.64.0.0/10` 也已加入 `sniffer.skip-dst-address`。若 Windows 端 Clash 开启了 **TUN 模式**,请在客户端 TUN 设置中关闭 `strict-route` 并将 `100.64.0.0/10` 加入路由排除(`route-exclude-address`),系统代理模式则无需额外设置
 
 ## API 密钥(仅 YAML 独立部署)
 
@@ -151,7 +179,7 @@ Web 面板(如 [metacubexd](https://metacubex.github.io/metacubexd/))连接 `127
 
 4. DNS 查询失败时,先确认节点可用,再检查客户端没有覆盖脚本的 DNS 设置
 
-脚本运行时会输出以 `[v4.2]` 开头的日志,但部分客户端不显示 `console.log`,不能作为唯一判断依据。
+脚本运行时会输出以 `[v4.3]` 开头的日志,但部分客户端不显示 `console.log`,不能作为唯一判断依据。
 
 ## 自动化验证
 
@@ -168,7 +196,7 @@ Web 面板(如 [metacubexd](https://metacubex.github.io/metacubexd/))连接 `127
 
 ## 反馈
 
-分流有误伤或遗漏时欢迎提 [Issue](https://github.com/xinw597/Proxy-override/issues):附上目标域名、「连接」页命中的规则和策略组,能大幅加快定位。
+分流有误伤或遗漏时欢迎提 [Issue](https://github.com/Lithium597/Proxy-override/issues):附上目标域名、「连接」页命中的规则和策略组,能大幅加快定位。
 
 ## 致谢
 
@@ -184,4 +212,4 @@ Web 面板(如 [metacubexd](https://metacubex.github.io/metacubexd/))连接 `127
 
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/svg?repos=Lithium597/Proxy-override&type=Date)](https://star-history.com/#xinw597/Proxy-override&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=Lithium597/Proxy-override&type=Date)](https://star-history.com/#Lithium597/Proxy-override&Date)

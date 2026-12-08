@@ -40,14 +40,15 @@ function emitMap(obj, indent) {
   const pad = ' '.repeat(indent)
   const out = []
   for (const [k, v] of Object.entries(obj)) {
+    const key = scalar(k)
     if (Array.isArray(v)) {
-      out.push(pad + k + ':')
+      out.push(pad + key + ':')
       for (const item of v) out.push(pad + '  - ' + scalar(item))
     } else if (v && typeof v === 'object') {
-      out.push(pad + k + ':')
+      out.push(pad + key + ':')
       out.push(...emitMap(v, indent + 2))
     } else {
-      out.push(pad + k + ': ' + scalar(v))
+      out.push(pad + key + ': ' + scalar(v))
     }
   }
   return out
@@ -115,7 +116,9 @@ function attachComments(newLines, anchors) {
 
 // ---- 区块替换 ----
 function processFile(file) {
-  const text = fs.readFileSync(file, 'utf8')
+  const raw = fs.readFileSync(file, 'utf8')
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n'
+  const text = raw.replace(/\r\n/g, '\n')
   let s = text
   for (const name of ['dns', 'rule-providers', 'rules']) {
     const begin = new RegExp('^# >>> GENERATED:' + name + ' >>>.*$', 'm')
@@ -135,7 +138,7 @@ function processFile(file) {
   }
   if (s === text) return false
   if (CHECK) return true
-  fs.writeFileSync(file, s)
+  fs.writeFileSync(file, eol === '\r\n' ? s.replace(/\n/g, '\r\n') : s)
   return true
 }
 

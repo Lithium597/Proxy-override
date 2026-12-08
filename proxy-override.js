@@ -1,12 +1,12 @@
 // Mihomo 覆写脚本
-// 版本：v4.2 (2026-07-26)
+// 版本：v4.3 (2026-12-08)
 // 适用：支持 JavaScript 覆写的 Mihomo 客户端；TUN 由客户端自行控制
 //
 // 导入方法：在客户端中创建覆写脚本并粘贴本文件全部内容，
 // 再到订阅的「覆写」设置中启用该脚本，刷新订阅生效。
 // 具体入口以客户端说明为准，README 有详细步骤说明。
 
-const VERSION = 'v4.2'
+const VERSION = 'v4.3'
 
 // 兼容部分 Mihomo 客户端精简的 JS 运行环境（console 可能不存在）
 var log = (typeof console !== 'undefined' && console.log) ? console.log.bind(console) : function() {}
@@ -31,6 +31,34 @@ var CUSTOM_DIRECT_DOMAINS = [
 // 自定义直连端口（游戏、远程工具等私有服务）
 var CUSTOM_DIRECT_PORTS = [33068, 6540, 26880]
 
+// Tailscale 原生出站（Mihomo 内置 tsnet，手机端无需同时开启官方 Tailscale App）
+// 启用步骤：
+//   1. 将 enable 改为 true
+//   2. 填写 authKey（Tailscale 后台 Settings → Keys 生成，建议勾选 Reusable；
+//      留空则在首次访问 Tailnet 时于内核日志输出交互登录链接，登录后持久保存在 stateDir）
+//   3. 按需填写 hostname / subnets（若电脑广播了局域网子网）/ domains（自定义内网域名或短主机名）
+// ！切勿将真实 authKey 提交到公开仓库
+var TAILSCALE = {
+  enable: false,
+  hostname: 'mihomo-mobile', // 显示在 Tailscale 后台的设备名
+  authKey: '',               // 填入 tskey-auth-...；留空则走内核日志交互登录
+  controlUrl: '',            // 自建 Headscale 控制面 URL；使用官方 Tailscale 留空
+  stateDir: './tailscale',   // tsnet 身份与密钥持久化目录
+  ephemeral: false,          // 是否作为临时节点（离线自动清理）
+  udp: true,                 // 访问远程桌面/串流/游戏等 UDP 服务必须开启
+  acceptRoutes: true,        // 接受其他设备广播的子网路由
+  exitNode: '',              // 指定 Exit Node IP 或 'auto:any'；仅访问内网/电脑服务留空
+  dialerProxy: '',           // 国内直连控制面/DERP 不稳时可填 '节点选择'；留空优先 P2P 直连
+  subnets: [],               // 经 Tailscale 访问的远端内网段，例如 ['192.168.50.0/24']
+  domains: []                // 额外走 Tailscale 解析并路由的域名或短主机名，例如 ['my-pc']
+}
+
+var TAILSCALE_PROXY_NAME = 'tailscale-node'
+
+function isTailscaleEnabled() {
+  return Boolean(TAILSCALE && TAILSCALE.enable)
+}
+
 // ---- 全局参数 / DNS / Sniffer 覆写 ----
 
 function overwriteGeneral(config) {
@@ -53,6 +81,13 @@ function overwriteGeneral(config) {
   // 覆写脚本不设置，避免破坏客户端与内核的通信；独立部署请用 YAML 模板
 
   // --- Sniffer ---
+  var skipDst = ['100.64.0.0/10', 'fd7a:115c:a1e0::/48']
+  if (isTailscaleEnabled() && Array.isArray(TAILSCALE.subnets)) {
+    for (var si = 0; si < TAILSCALE.subnets.length; si++) {
+      var sc = String(TAILSCALE.subnets[si]).trim()
+      if (sc && skipDst.indexOf(sc) === -1) skipDst.push(sc)
+    }
+  }
   config.sniffer = {
     enable: true,
     'force-dns-mapping': true,
@@ -73,45 +108,65 @@ function overwriteGeneral(config) {
       '+.oray.com',
       '+.oray.net',
       '+.apple.com'
-    ]
+    ],
+    // 跳过 Tailscale 网段纯 IP 嗅探，避免自建 WebUI/自签名 HTTPS 的 Host/SNI 覆盖目标地址
+    'skip-dst-address': skipDst
   }
 
   // --- DNS 全加密 ---
+  var fakeIpFilter = [
+    '+.lan', '+.local', '+.localhost', '+.direct',
+    '+.home.arpa', '+.internal',
+    '+.msftconnecttest.com', '+.msftncsi.com',
+    '+.baidu.com', '+.bilibili.com', '+.bing.com', '+.chiphell.com',
+    '+.oray.com', '+.sunlogin.com', '+.todesk.com', '+.rustdesk.com',
+    '+.teamviewer.com', '+.anydesk.com',
+    '+.ts.net', '+.tailscale.com', '+.tailscale.io', '+.zerotier.com', '+.nvidia.com',
+    '+.ntp.org', '+.pool.ntp.org',
+    '+.time.apple.com', '+.time.google.com', '+.time.nist.gov',
+    'time.windows.com',
+    'ip.cip.cc',
+    'captive.apple.com', 'connectivitycheck.gstatic.com', 'id6.me',
+    // 微信/QQ 全家桶不走 fake-ip（登录、语音通话对 DNS 结果敏感）
+    '+.qq.com', '+.wechat.com', '+.weixinbridge.com',
+    '+.cmpassport.com',
+    '+.mcdn.bilivideo.cn',
+    '+.battlenet.com.cn', '+.wotgame.cn', '+.wggames.cn', '+.wowsgame.cn'
+  ]
+  var nsPolicy = {
+    'rule-set:cn_sites,geolocation-cn,bilibili': [
+      'https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query',
+      'tls://223.5.5.5', 'tls://223.6.6.6'
+    ]
+  }
+  if (isTailscaleEnabled()) {
+    nsPolicy['+.ts.net'] = ['ts://' + TAILSCALE_PROXY_NAME]
+    var tsDomains = Array.isArray(TAILSCALE.domains) ? TAILSCALE.domains : []
+    for (var di = 0; di < tsDomains.length; di++) {
+      var dom = String(tsDomains[di]).trim()
+      if (!dom) continue
+      var key = dom.indexOf('.') !== -1 ? '+.' + dom : dom
+      nsPolicy[key] = ['ts://' + TAILSCALE_PROXY_NAME]
+      if (fakeIpFilter.indexOf(key) === -1) fakeIpFilter.push(key)
+    }
+  } else {
+    // 未启用内置节点时（如 Windows 桌面端运行官方 Tailscale 客户端），
+    // 将 *.ts.net 交由系统 DNS（即官方 Tailscale 的 100.100.100.100 MagicDNS）解析
+    nsPolicy['+.ts.net'] = ['system']
+  }
   config.dns = {
     enable: true,
     listen: '127.0.0.1:1053',
     ipv6: false,
     'enhanced-mode': 'fake-ip',
     'fake-ip-range': '198.18.0.1/16',
-    'fake-ip-filter': [
-      '+.lan', '+.local', '+.localhost', '+.direct',
-      '+.home.arpa', '+.internal',
-      '+.msftconnecttest.com', '+.msftncsi.com',
-      '+.baidu.com', '+.bilibili.com', '+.bing.com', '+.chiphell.com',
-      '+.oray.com', '+.sunlogin.com', '+.todesk.com', '+.rustdesk.com',
-      '+.teamviewer.com', '+.anydesk.com', '+.tailscale.com', '+.zerotier.com', '+.nvidia.com',
-      '+.ntp.org', '+.pool.ntp.org',
-      '+.time.apple.com', '+.time.google.com', '+.time.nist.gov',
-      'time.windows.com',
-      'ip.cip.cc',
-      'captive.apple.com', 'connectivitycheck.gstatic.com', 'id6.me',
-      // 微信/QQ 全家桶不走 fake-ip（登录、语音通话对 DNS 结果敏感）
-      '+.qq.com', '+.wechat.com', '+.weixinbridge.com',
-      '+.cmpassport.com',
-      '+.mcdn.bilivideo.cn',
-      '+.battlenet.com.cn', '+.wotgame.cn', '+.wggames.cn', '+.wowsgame.cn',
-    ],
+    'fake-ip-filter': fakeIpFilter,
     'default-nameserver': ['tls://223.5.5.5', 'tls://223.6.6.6'],
     'proxy-server-nameserver': ['https://doh.pub/dns-query', 'tls://223.5.5.5'],
-    'direct-nameserver': ['https://dns.alidns.com/dns-query'],
+    'direct-nameserver': ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query'],
     // 注：biliintl（海外站）与 aistudio 已删——它们路由到代理组，
     // fake-ip 模式下本地解析结果不会被使用，属于死条目
-    'nameserver-policy': {
-      'rule-set:cn_sites,geolocation-cn,bilibili': [
-        'https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query',
-        'tls://223.5.5.5', 'tls://223.6.6.6'
-      ]
-    },
+    'nameserver-policy': nsPolicy,
     nameserver: ['https://dns.cloudflare.com/dns-query', 'https://dns.google/dns-query'],
     'respect-rules': true,
     'direct-nameserver-follow-policy': true
@@ -120,13 +175,14 @@ function overwriteGeneral(config) {
 
 // ---- uTLS 指纹逐节点注入 ----
 // 注：global-client-fingerprint 已被新内核移除（v1.19.29+ 会报错忽略），
-// 改为仅对未自带 client-fingerprint 的 TLS 系节点逐个注入
+// 改为仅对未自带 client-fingerprint 的 TLS 系节点逐个注入（明文 VMess 跳过）
 function applyClientFingerprint(proxies) {
-  var TYPES = { vmess: 1, vless: 1, trojan: 1 }
   var n = 0
   for (var i = 0; i < proxies.length; i++) {
     var p = proxies[i]
-    if (p && TYPES[p.type] && !p['client-fingerprint']) { p['client-fingerprint'] = 'chrome'; n++ }
+    if (!p || p['client-fingerprint']) continue
+    var needFp = p.type === 'vless' || p.type === 'trojan' || (p.type === 'vmess' && p.tls === true)
+    if (needFp) { p['client-fingerprint'] = 'chrome'; n++ }
   }
   if (n) log('[' + VERSION + '] client-fingerprint: chrome -> ' + n + ' proxies')
 }
@@ -146,10 +202,42 @@ function classifyAllNodes(proxies) {
   for (var i = 0; i < proxies.length; i++) {
     var p = proxies[i]
     if (!p || typeof p !== 'object' || !p.name) continue
+    if (p.type === 'tailscale') continue
     if (isInfoNode(p.name)) continue
     all.push(String(p.name))
   }
   return { ALL: all }
+}
+
+// ---- Tailscale 原生出站节点注入 ----
+// 须在 classifyAllNodes 之后调用，避免 tailscale-node 进入自动选择/故障转移/机场策略组
+
+function injectTailscaleProxy(config) {
+  if (!isTailscaleEnabled()) return
+  var node = {
+    name: TAILSCALE_PROXY_NAME,
+    type: 'tailscale',
+    hostname: TAILSCALE.hostname || 'mihomo-mobile',
+    'state-dir': TAILSCALE.stateDir || './tailscale',
+    ephemeral: Boolean(TAILSCALE.ephemeral),
+    udp: TAILSCALE.udp !== false,
+    'accept-routes': TAILSCALE.acceptRoutes !== false
+  }
+  if (TAILSCALE.authKey) node['auth-key'] = String(TAILSCALE.authKey)
+  if (TAILSCALE.controlUrl) node['control-url'] = String(TAILSCALE.controlUrl)
+  if (TAILSCALE.exitNode) {
+    node['exit-node'] = String(TAILSCALE.exitNode)
+    node['exit-node-allow-lan-access'] = true
+  }
+  if (TAILSCALE.dialerProxy) node['dialer-proxy'] = String(TAILSCALE.dialerProxy)
+
+  var idx = -1
+  for (var i = 0; i < config.proxies.length; i++) {
+    if (config.proxies[i] && config.proxies[i].name === TAILSCALE_PROXY_NAME) { idx = i; break }
+  }
+  if (idx !== -1) config.proxies[idx] = node
+  else config.proxies.push(node)
+  log('[' + VERSION + '] Tailscale proxy injected: ' + TAILSCALE_PROXY_NAME + ' (hostname=' + node.hostname + ')')
 }
 
 // ---- 策略组创建 ----
@@ -167,7 +255,7 @@ function upsertGroup(config, group) {
 
 function buildProxyGroups(config, c) {
   var allNodes = c.ALL.slice()
-  var ICON = 'https://cdn.jsdelivr.net/gh/Koolson/Qure@master/IconSet/Color/'
+  var ICON = CDN_BASE + '/gh/Koolson/Qure@master/IconSet/Color/'
 
   upsertGroup(config, {
     name: '节点选择', type: 'select',
@@ -202,6 +290,14 @@ function buildProxyGroups(config, c) {
   upsertGroup(config, { name: 'Google',   type: 'select', icon: ICON + 'Google.png',        proxies: bizGroup.slice() })
   upsertGroup(config, { name: '开发工具', type: 'select', icon: ICON + 'GitHub.png',        proxies: bizGroup.slice() })
   upsertGroup(config, { name: '海外游戏', type: 'select', icon: ICON + 'Steam.png',         proxies: bizGroup.slice() })
+
+  if (isTailscaleEnabled()) {
+    upsertGroup(config, {
+      name: 'Tailscale', type: 'select',
+      icon: ICON + 'Server.png',
+      proxies: [TAILSCALE_PROXY_NAME, 'DIRECT']
+    })
+  }
 
   var appleGroup = ['DIRECT', '节点选择', '自动选择', '故障转移'].concat(allNodes)
   upsertGroup(config, { name: '苹果',     type: 'select', icon: ICON + 'Apple.png',         proxies: appleGroup.slice() })
@@ -354,7 +450,7 @@ function injectRules(config) {
   R.push('DOMAIN-SUFFIX,upaiyun.com,DIRECT')
   // 字节国内业务直连（抖音/头条核心 API 与 CDN，上游 cn 列表未收录，
   // 前置钉直连并豁免 QUIC 阻断——否则抖音评论区等偶发加载失败。
-  // 注：ibyteimg.com/ibytedtos.com 为字节与 TikTok 共用存储，是否直连见 README）
+  // 注：ibyteimg.com/ibytedtos.com 为字节与 TikTok 共用存储，留给下方 TikTok / 字节海外段处理）
   R.push('DOMAIN-SUFFIX,snssdk.com,DIRECT')
   R.push('DOMAIN-SUFFIX,bytecdn.cn,DIRECT')
   R.push('DOMAIN-SUFFIX,bytedscript.com,DIRECT')
@@ -369,9 +465,35 @@ function injectRules(config) {
   // 会绕过域名分流；拦截后 App 回落系统 DNS。个别 App 异常时在此前加 DIRECT 放行）
   R.push('RULE-SET,httpdns,REJECT')
 
+  // 拦截 Windows 传递优化 P2P 端口（WUDO）
+  R.push('DST-PORT,7680,REJECT')
+
+  // Tailscale 内网路由（必须排在 private-ip、无点主机名正则与 QUIC 阻断之前：
+  // geoip/private 包含 RFC 6598 100.64.0.0/10，置后会被 private-ip 截胡直连）
+  if (isTailscaleEnabled()) {
+    R.push('IP-CIDR,100.64.0.0/10,Tailscale,no-resolve')
+    R.push('IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve')
+    R.push('DOMAIN-SUFFIX,ts.net,Tailscale')
+    var tsSubnets = Array.isArray(TAILSCALE.subnets) ? TAILSCALE.subnets : []
+    for (var ts = 0; ts < tsSubnets.length; ts++) {
+      var cidr = String(tsSubnets[ts]).trim()
+      if (!cidr) continue
+      R.push((cidr.indexOf(':') !== -1 ? 'IP-CIDR6,' : 'IP-CIDR,') + cidr + ',Tailscale,no-resolve')
+    }
+    var tsDomains = Array.isArray(TAILSCALE.domains) ? TAILSCALE.domains : []
+    for (var td = 0; td < tsDomains.length; td++) {
+      var dom = String(tsDomains[td]).trim()
+      if (!dom) continue
+      R.push((dom.indexOf('.') !== -1 ? 'DOMAIN-SUFFIX,' : 'DOMAIN,') + dom + ',Tailscale')
+    }
+  } else {
+    // 外部 Tailscale 客户端（如 Windows/macOS 官方客户端、Android Root）MagicDNS 域名直连，
+    // 避免落入漏网之鱼走机场节点
+    R.push('DOMAIN-SUFFIX,ts.net,DIRECT')
+  }
+
   // 局域网 / 私有网络（必须在 QUIC 阻断之前：局域网纯 IP 流量匹配不了
   // domain 类型的 cn_sites，NOT 取反后 UDP 443 会被误 REJECT）
-  R.push('DST-PORT,7680,REJECT')
   R.push('RULE-SET,private,DIRECT')
   R.push('RULE-SET,private-ip,DIRECT,no-resolve')
   R.push('DOMAIN,localhost,DIRECT')
@@ -406,10 +528,13 @@ function injectRules(config) {
     R.push('DOMAIN-REGEX,' + adsRegex[q] + ',广告拦截')
   }
 
-  // QUIC 阻断（微软/苹果/YouTube/Google 豁免，其余非中国站点 REJECT）
+  // QUIC 阻断（微软/苹果/YouTube/Google 豁免，其余非中国站点 REJECT；
+  // ai 须在 google 之前阻断 QUIC：category-ai-!cn 含 gemini/aistudio 等 Google 域名，
+  // 防止 HTTP/3 流量被下方 google 豁免抢先送入 Google 组，触发地区风控）
   R.push('AND,((DST-PORT,443),(NETWORK,UDP),(RULE-SET,microsoft)),微软')
   R.push('AND,((DST-PORT,443),(NETWORK,UDP),(RULE-SET,apple)),苹果')
   R.push('AND,((DST-PORT,443),(NETWORK,UDP),(RULE-SET,youtube)),YouTube')
+  R.push('AND,((DST-PORT,443),(NETWORK,UDP),(RULE-SET,ai)),REJECT')
   R.push('AND,((DST-PORT,443),(NETWORK,UDP),(RULE-SET,google)),Google')
   R.push('AND,((DST-PORT,443),(NETWORK,UDP),(NOT,((RULE-SET,cn_sites)))),REJECT')
 
@@ -602,10 +727,13 @@ function main(config) {
     if (c.ALL.length === 0) {
       log('[' + VERSION + '] WARN: all proxies matched info-node filter, fallback to no filtering')
       for (var fb = 0; fb < config.proxies.length; fb++) {
-        if (config.proxies[fb] && config.proxies[fb].name) c.ALL.push(String(config.proxies[fb].name))
+        if (config.proxies[fb] && config.proxies[fb].name && config.proxies[fb].type !== 'tailscale') {
+          c.ALL.push(String(config.proxies[fb].name))
+        }
       }
     }
     log('[' + VERSION + '] Valid proxies: ' + c.ALL.length + ' (filtered from ' + config.proxies.length + ' total)')
+    injectTailscaleProxy(config)
     buildProxyGroups(config, c)
     injectRuleProviders(config)
     injectRules(config)
@@ -618,4 +746,7 @@ function main(config) {
   return config
 }
 
-if (typeof globalThis !== 'undefined') globalThis.main = main
+if (typeof globalThis !== 'undefined') {
+  globalThis.main = main
+  globalThis.__TAILSCALE__ = TAILSCALE
+}

@@ -8,7 +8,7 @@
 // 强制每次规则增删都经过一次清点确认。
 
 const EXPECTED = {
-  RULES: 173,
+  RULES: 175,
   PROVIDERS: 47,
   DOMAIN_REGEX: 17,
   KEEP_ALIVE_IDLE: 600,
@@ -28,6 +28,8 @@ const cfg = globalThis.main({
     { name: 'HK-vless', type: 'vless' },
     { name: 'US-hy2', type: 'hysteria2' },
     { name: 'JP-fp', type: 'trojan', 'client-fingerprint': 'safari' },
+    { name: 'SG-vmess-tls', type: 'vmess', tls: true },
+    { name: 'SG-vmess-plain', type: 'vmess', tls: false },
     { name: '官网登录', type: 'vless' }, // 应被信息节点过滤
   ],
 })
@@ -37,7 +39,7 @@ const mode = process.argv[2]
 // 用 stdout.write + 自然退出(不用 process.exit),让 Node 排空管道缓冲,
 // 避免大 JSON 经 `| python` 时被截断;顶层 return 阻止落入下方断言
 if (mode === '--dump') {
-  process.stdout.write(JSON.stringify({ rules: cfg.rules, providers: cfg['rule-providers'], dns: cfg.dns }) + '\n')
+  process.stdout.write(JSON.stringify({ rules: cfg.rules, providers: cfg['rule-providers'], dns: cfg.dns, sniffer: cfg.sniffer }) + '\n')
   return
 }
 if (mode === '--urls') {
@@ -79,9 +81,24 @@ for (const [k, p] of Object.entries(RP)) {
 }
 for (const k of ['private-ip', 'cn-ip', 'telegram-ip']) ok(RP[k] && RP[k].behavior === 'ipcidr', `${k} 应为 ipcidr`)
 
-// DNS
+// DNS & Sniffer
 ok(Object.keys(cfg.dns['nameserver-policy'])[0] === EXPECTED.DNS_POLICY_KEY, 'DNS nameserver-policy 键漂移')
 ok(cfg.dns['respect-rules'] === true, 'respect-rules 丢失')
+ok(Array.isArray(cfg.dns['direct-nameserver']) && cfg.dns['direct-nameserver'].length >= 2, 'direct-nameserver 缺少冗余备份')
+ok(cfg.dns['fake-ip-filter'].includes('+.ts.net') && cfg.dns['fake-ip-filter'].includes('+.tailscale.io'),
+  'fake-ip-filter 缺少 Tailscale 域名豁免')
+ok(JSON.stringify(cfg.dns['nameserver-policy']['+.ts.net']) === JSON.stringify(['system']),
+  '默认模式 +.ts.net 应走 system DNS 兼容桌面端官方 Tailscale')
+ok(rules.includes('DOMAIN-SUFFIX,ts.net,DIRECT'),
+  '默认模式缺少 ts.net 直连兜底规则')
+ok(Array.isArray(cfg.sniffer['skip-dst-address']) && cfg.sniffer['skip-dst-address'].includes('100.64.0.0/10'),
+  'sniffer 缺少 Tailscale 网段跳过')
+
+// QUIC 顺序：ai 须在 google 之前，避免 Gemini/AIStudio HTTP/3 误入 Google 组
+const aiQuicIdx = rules.indexOf('AND,((DST-PORT,443),(NETWORK,UDP),(RULE-SET,ai)),REJECT')
+const googleQuicIdx = rules.indexOf('AND,((DST-PORT,443),(NETWORK,UDP),(RULE-SET,google)),Google')
+ok(aiQuicIdx !== -1 && googleQuicIdx !== -1 && aiQuicIdx < googleQuicIdx,
+  'QUIC 阻断顺序异常: ai 须排在 google 豁免之前')
 
 // 省电参数
 ok(cfg['keep-alive-idle'] === EXPECTED.KEEP_ALIVE_IDLE && cfg['keep-alive-interval'] === EXPECTED.KEEP_ALIVE_INTERVAL,
@@ -92,11 +109,69 @@ const ps = cfg.proxies
 ok(ps[0]['client-fingerprint'] === 'chrome', 'vless 未注入指纹')
 ok(!ps[1]['client-fingerprint'], 'hysteria2 不应注入指纹')
 ok(ps[2]['client-fingerprint'] === 'safari', '节点自带指纹被覆盖')
+ok(ps[3]['client-fingerprint'] === 'chrome', 'vmess(tls:true) 未注入指纹')
+ok(!ps[4]['client-fingerprint'], 'vmess(tls:false) 不应注入指纹')
+
+// 策略组图标走 CDN_BASE (fastly.jsdelivr.net)
+ok(cfg['proxy-groups'].every(g => !g.icon || !g.icon.includes('cdn.jsdelivr.net')), '策略组图标仍硬编码 cdn.jsdelivr.net')
 
 // 信息节点过滤 + 规则首尾
-ok(cfg['proxy-groups'].find(g => g.name === '自动选择').proxies.length === 3, '信息节点过滤失效')
+ok(cfg['proxy-groups'].find(g => g.name === '自动选择').proxies.length === 5, '信息节点过滤失效')
 ok(rules[0].startsWith('PROCESS-NAME,'), '首条规则应为 BT 进程直连')
 ok(rules[rules.length - 1] === 'MATCH,漏网之鱼', '末条规则应为 MATCH 兜底')
+
+// Tailscale 原生出站启用路径测试
+const tsState = globalThis.__TAILSCALE__
+ok(tsState && tsState.enable === false, '默认配置 TAILSCALE.enable 应为 false')
+if (tsState) {
+  const saved = JSON.parse(JSON.stringify(tsState))
+  try {
+    tsState.enable = true
+    tsState.hostname = 'test-phone'
+    tsState.subnets = ['192.168.50.0/24']
+    tsState.domains = ['my-pc', 'home.internal']
+    console.log = () => {}
+    const tsCfg = globalThis.main({
+      proxies: [{ name: 'HK-vless', type: 'vless' }],
+    })
+    console.log = origLog
+
+    const tsNode = tsCfg.proxies.find(p => p.name === 'tailscale-node')
+    ok(tsNode && tsNode.type === 'tailscale' && tsNode.udp === true && tsNode['accept-routes'] === true,
+      'Tailscale 节点注入异常')
+    ok(!tsCfg['proxy-groups'].find(g => g.name === '自动选择').proxies.includes('tailscale-node'),
+      'tailscale-node 不应混入自动选择')
+    ok(!tsCfg['proxy-groups'].find(g => g.name === '节点选择').proxies.includes('tailscale-node'),
+      'tailscale-node 不应混入节点选择')
+    const tsGroup = tsCfg['proxy-groups'].find(g => g.name === 'Tailscale')
+    ok(tsGroup && tsGroup.proxies[0] === 'tailscale-node' && tsGroup.proxies.includes('DIRECT'),
+      'Tailscale 策略组异常')
+    ok(JSON.stringify(tsCfg.dns['nameserver-policy']['+.ts.net']) === JSON.stringify(['ts://tailscale-node']),
+      'Tailscale MagicDNS nameserver-policy 异常')
+    ok(JSON.stringify(tsCfg.dns['nameserver-policy']['my-pc']) === JSON.stringify(['ts://tailscale-node']),
+      'Tailscale 自定义短主机名 DNS 异常')
+    ok(JSON.stringify(tsCfg.dns['nameserver-policy']['+.home.internal']) === JSON.stringify(['ts://tailscale-node']),
+      'Tailscale 自定义域名 DNS 异常')
+    ok(tsCfg.sniffer['skip-dst-address'].includes('192.168.50.0/24'),
+      'Tailscale 子网未加入 sniffer skip-dst-address')
+
+    const privIpIdx = tsCfg.rules.indexOf('RULE-SET,private-ip,DIRECT,no-resolve')
+    for (const r of [
+      'IP-CIDR,100.64.0.0/10,Tailscale,no-resolve',
+      'IP-CIDR6,fd7a:115c:a1e0::/48,Tailscale,no-resolve',
+      'DOMAIN-SUFFIX,ts.net,Tailscale',
+      'IP-CIDR,192.168.50.0/24,Tailscale,no-resolve',
+      'DOMAIN,my-pc,Tailscale',
+      'DOMAIN-SUFFIX,home.internal,Tailscale',
+    ]) {
+      const idx = tsCfg.rules.indexOf(r)
+      ok(idx !== -1 && idx < privIpIdx, `Tailscale 规则未排在 private-ip 之前: ${r}`)
+    }
+  } finally {
+    Object.assign(tsState, saved)
+    console.log = origLog
+  }
+}
 
 if (errs.length) {
   console.error('校验失败:')

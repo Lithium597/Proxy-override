@@ -13,7 +13,7 @@ ROOT = os.path.join(os.path.dirname(__file__), '..')
 # 默认路径用系统临时目录,兼容 Windows(/tmp 仅存在于类 Unix)
 dump_path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(tempfile.gettempdir(), 'js-dump.json')
 
-js = json.load(io.open(dump_path, encoding='utf-8'))
+js = json.load(io.open(dump_path, encoding='utf-8-sig'))
 y = yaml.safe_load(io.open(os.path.join(ROOT, 'proxy-override.yaml'), encoding='utf-8'))
 
 errs = []
@@ -36,6 +36,10 @@ if y['dns'] != js['dns']:
     keys = set(y['dns']) | set(js['dns'])
     bad = sorted(k for k in keys if y['dns'].get(k) != js['dns'].get(k))
     errs.append('dns 不一致的键: %s' % bad)
+if 'sniffer' in js and y.get('sniffer') != js['sniffer']:
+    keys = set(y.get('sniffer') or {}) | set(js['sniffer'])
+    bad = sorted(k for k in keys if (y.get('sniffer') or {}).get(k) != js['sniffer'].get(k))
+    errs.append('sniffer 不一致的键: %s' % bad)
 
 # YAML 独有项
 if 'global-client-fingerprint' in y:
